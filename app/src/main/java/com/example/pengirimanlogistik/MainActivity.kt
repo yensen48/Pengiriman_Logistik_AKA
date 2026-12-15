@@ -135,7 +135,7 @@ data class HasilUjiKnapsack(
     val kapasitasW: Int,
     val waktuIteratif: Double? = null,
     val waktuRekursif: Double? = null,
-    val rekursifTimeout: Boolean = false,
+    val rekursifStackOverflow: Boolean = false,
     val skorOptimal: Int = 0
 )
 
@@ -144,8 +144,6 @@ enum class ModeAlgoritma(val label: String) {
     REKURSIF("Rekursif"),
     KEDUANYA("Keduanya")
 }
-
-private class KnapsackTimeoutException : RuntimeException()
 
 fun calculateDistance(
     lat1: Double,
@@ -219,7 +217,7 @@ fun loadAgentData(context: Context): List<AgentOrder> {
             val area =
                 if (rawArea.isEmpty() ||
                     rawArea.equals("NaN", ignoreCase = true)
-                ) "Lainnya" else rawArea
+                ) "Other" else rawArea
 
             orderList.add(
                 AgentOrder(
@@ -245,7 +243,7 @@ fun loadAgentData(context: Context): List<AgentOrder> {
     return orderList
 }
 
-fun solveKnapsackIterative(
+fun solveKnapsackAgent(
     packages: List<AgentOrder>,
     maxTime: Int
 ): List<AgentOrder> {
@@ -262,12 +260,10 @@ fun solveKnapsackIterative(
         val weight = packages[i - 1].deliveryDuration
         val value = packages[i - 1].priorityScore
 
-        for (w in maxTime downTo 0) {
-            if (weight <= w) {
-                if (dp[w - weight] + value > dp[w]) {
-                    dp[w] = dp[w - weight] + value
-                    keep[i][w] = true
-                }
+        for (w in maxTime downTo weight) {
+            if (dp[w - weight] + value > dp[w]) {
+                dp[w] = dp[w - weight] + value
+                keep[i][w] = true
             }
         }
     }
@@ -286,60 +282,52 @@ fun solveKnapsackIterative(
     return selected
 }
 
-fun solveKnapsackRecursiveFast(
+fun solveKnapsackRecursiveMemo(
     weights: IntArray,
     values: IntArray,
-    n: Int,
-    remainingTime: Int,
-    deadlineNs: Long,
+    i: Int,
+    rem: Int,
+    memo: Array<IntArray>,
     counter: IntArray,
     isStillActive: () -> Boolean
 ): Int {
-    if (n == 0 || remainingTime <= 0) return 0
+    if (i == 0 || rem == 0) return 0
+    if (memo[i][rem] != -1) return memo[i][rem]
 
     counter[0]++
-    if ((counter[0] and 0xFFFF) == 0) {
-        if (!isStillActive()) {
-            throw CancellationException("Pengujian dihentikan pengguna")
-        }
-        if (System.nanoTime() > deadlineNs) {
-            throw KnapsackTimeoutException()
-        }
+    if ((counter[0] and 0x3FFF) == 0 && !isStillActive()) {
+        throw CancellationException("Pengujian dihentikan pengguna")
     }
 
-    val idx = n - 1
-    val weight = weights[idx]
-    return if (weight > remainingTime) {
-        solveKnapsackRecursiveFast(
+    val weight = weights[i - 1]
+    val value = values[i - 1]
+
+    val tanpaItem = solveKnapsackRecursiveMemo(
+        weights,
+        values,
+        i - 1,
+        rem,
+        memo,
+        counter,
+        isStillActive
+    )
+
+    var denganItem = 0
+    if (weight <= rem) {
+        denganItem = solveKnapsackRecursiveMemo(
             weights,
             values,
-            idx,
-            remainingTime,
-            deadlineNs,
+            i - 1,
+            rem - weight,
+            memo,
             counter,
             isStillActive
-        )
-    } else {
-        val ambilPaket = values[idx] + solveKnapsackRecursiveFast(
-            weights,
-            values,
-            idx,
-            remainingTime - weight,
-            deadlineNs,
-            counter,
-            isStillActive
-        )
-        val lewatiPaket = solveKnapsackRecursiveFast(
-            weights,
-            values,
-            idx,
-            remainingTime,
-            deadlineNs,
-            counter,
-            isStillActive
-        )
-        if (ambilPaket > lewatiPaket) ambilPaket else lewatiPaket
+        ) + value
     }
+
+    val hasil = if (denganItem > tanpaItem) denganItem else tanpaItem
+    memo[i][rem] = hasil
+    return hasil
 }
 
 fun ukurWaktuEksekusiMs(blokKode: () -> Unit): Double {
@@ -657,7 +645,7 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
         pendingOrders,
         shiftCapacity
     ) {
-        solveKnapsackIterative(
+        solveKnapsackAgent(
             pendingOrders,
             shiftCapacity.toInt()
         ).sortedByDescending {
@@ -1573,7 +1561,7 @@ fun AnalisisKompleksitasScreen(
     kapasitasDefault: Int,
     modifier: Modifier = Modifier
 ) {
-    var inputSizeText by remember { mutableStateOf("10") }
+    var inputSizeText by remember { mutableStateOf("152") }
     var kapasitasText by remember { mutableStateOf(kapasitasDefault.toString()) }
     var modeTerpilih by remember { mutableStateOf(ModeAlgoritma.KEDUANYA) }
     var pesanError by remember { mutableStateOf("") }
@@ -1582,11 +1570,10 @@ fun AnalisisKompleksitasScreen(
     val daftarHasil = remember { mutableStateListOf<HasilUjiKnapsack>() }
     val coroutineScope = rememberCoroutineScope()
 
-    val batasWaktuRekursif = 5_000L
     val warnaIteratif = Color(0xFF1E3A8A)
     val warnaRekursif = Color(0xFFD97706)
-    val presetUkuran = listOf(5, 10, 15, 25, 30)
-    val presetKapasitas = listOf(120, 300, 600, 1200)
+    val presetUkuran = listOf(152, 300, 500, 1000, 2500)
+    val presetKapasitas = listOf(120, 300, 600, 960, 1440)
 
     DisposableEffect(Unit) {
         onDispose {
@@ -1615,11 +1602,11 @@ fun AnalisisKompleksitasScreen(
             try {
                 val hasil = withContext(Dispatchers.Default) {
                     var skor = 0
-                    var timeoutTerjadi = false
+                    var overflowTerjadi = false
 
                     val iterMs = if (modeSaatIni == ModeAlgoritma.ITERATIF || modeSaatIni == ModeAlgoritma.KEDUANYA) {
                         ukurWaktuEksekusiMs {
-                            val terpilih = solveKnapsackIterative(sampel, w)
+                            val terpilih = solveKnapsackAgent(sampel, w)
                             skor = terpilih.sumOf { it.priorityScore }
                         }
                     } else null
@@ -1628,25 +1615,28 @@ fun AnalisisKompleksitasScreen(
                         val weights = IntArray(sampel.size) { sampel[it].deliveryDuration }
                         val values = IntArray(sampel.size) { sampel[it].priorityScore }
                         val counter = IntArray(1)
-                        val deadlineNs = System.nanoTime() + (batasWaktuRekursif * 1_000_000L)
 
                         try {
                             ukurWaktuEksekusiMs {
-                                skor = solveKnapsackRecursiveFast(
+                                val memo = Array(sampel.size + 1) { IntArray(w + 1) { -1 } }
+                                skor = solveKnapsackRecursiveMemo(
                                     weights = weights,
                                     values = values,
-                                    n = sampel.size,
-                                    remainingTime = w,
-                                    deadlineNs = deadlineNs,
+                                    i = sampel.size,
+                                    rem = w,
+                                    memo = memo,
                                     counter = counter,
                                     isStillActive = { isActive }
                                 )
                             }
-                        } catch (_: KnapsackTimeoutException) {
-                            timeoutTerjadi = true
+                        } catch (_: StackOverflowError) {
+                            overflowTerjadi = true
                             if (skor == 0) {
-                                skor = solveKnapsackIterative(sampel, w).sumOf { it.priorityScore }
+                                skor = solveKnapsackAgent(sampel, w).sumOf { it.priorityScore }
                             }
+                            null
+                        } catch (_: OutOfMemoryError) {
+                            overflowTerjadi = true
                             null
                         }
                     } else null
@@ -1656,7 +1646,7 @@ fun AnalisisKompleksitasScreen(
                         kapasitasW = w,
                         waktuIteratif = iterMs,
                         waktuRekursif = rekMs,
-                        rekursifTimeout = timeoutTerjadi,
+                        rekursifStackOverflow = overflowTerjadi,
                         skorOptimal = skor
                     )
                 }
@@ -1669,7 +1659,7 @@ fun AnalisisKompleksitasScreen(
                         kapasitasW = w,
                         waktuIteratif = hasil.waktuIteratif ?: lama.waktuIteratif,
                         waktuRekursif = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.waktuRekursif else hasil.waktuRekursif,
-                        rekursifTimeout = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.rekursifTimeout else hasil.rekursifTimeout,
+                        rekursifStackOverflow = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.rekursifStackOverflow else hasil.rekursifStackOverflow,
                         skorOptimal = hasil.skorOptimal
                     )
                 } else {
@@ -1677,8 +1667,8 @@ fun AnalisisKompleksitasScreen(
                     daftarHasil.sortWith(compareBy({ it.inputSize }, { it.kapasitasW }))
                 }
 
-                if (hasil.rekursifTimeout) {
-                    pesanError = "Rekursif O(2^n) melewati batas 5 detik pada n=$n, hasil iteratif tetap dicatat."
+                if (hasil.rekursifStackOverflow) {
+                    pesanError = "Rekursif Memo memicu StackOverflow pada n=$n karena kedalaman call stack, hasil iteratif tetap dicatat."
                 }
             } catch (_: CancellationException) {
                 pesanError = "Pengujian dibatalkan."
@@ -1709,7 +1699,7 @@ fun AnalisisKompleksitasScreen(
                         color = TextBlack
                     )
                     Text(
-                        text = "Iteratif DP O(n·W) vs Rekursif Murni O(2^n)",
+                        text = "Iteratif DP O(n·W) vs Rekursif Memo O(n·W)",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextGray
                     )
@@ -1785,11 +1775,11 @@ fun AnalisisKompleksitasScreen(
                                 enabled = !sedangMenguji,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = "n=$presetN",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1834,17 +1824,17 @@ fun AnalisisKompleksitasScreen(
                             OutlinedButton(
                                 onClick = {
                                     kapasitasText = presetW.toString()
-                                    val nVal = inputSizeText.toIntOrNull() ?: 10
+                                    val nVal = inputSizeText.toIntOrNull() ?: 152
                                     jalankanPengujian(nVal, presetW)
                                 },
                                 enabled = !sedangMenguji,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 6.dp)
                             ) {
                                 Text(
                                     text = "W=$presetW",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1983,10 +1973,10 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
                 .padding(10.dp)
         ) {
             Text("n", Modifier.weight(0.14f), fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("W", Modifier.weight(0.18f), fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("Iteratif", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("Rekursif", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("Skor", Modifier.weight(0.16f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("W", Modifier.weight(0.16f), fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("Iteratif", Modifier.weight(0.24f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("Rekursif", Modifier.weight(0.24f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("Rasio", Modifier.weight(0.22f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
         }
 
         if (data.isEmpty()) {
@@ -1998,11 +1988,20 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
             )
         } else {
             data.forEach { item ->
-                val teksIter = item.waktuIteratif?.let { String.format(Locale.US, "%.4f", it) } ?: "-"
+                val teksIter = item.waktuIteratif?.let { String.format(Locale.US, "%.2f", it) } ?: "-"
                 val teksRek = when {
-                    item.rekursifTimeout -> "> 5000 ms"
-                    item.waktuRekursif != null -> String.format(Locale.US, "%.4f", item.waktuRekursif)
+                    item.rekursifStackOverflow -> "Overflow"
+                    item.waktuRekursif != null -> String.format(Locale.US, "%.2f", item.waktuRekursif)
                     else -> "-"
+                }
+                val teksRasio = if (
+                    item.waktuIteratif != null &&
+                    item.waktuIteratif > 0.0 &&
+                    item.waktuRekursif != null
+                ) {
+                    String.format(Locale.US, "%.2fx", item.waktuRekursif / item.waktuIteratif)
+                } else {
+                    "-"
                 }
 
                 Row(
@@ -2011,17 +2010,25 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Text(item.inputSize.toString(), Modifier.weight(0.14f), color = TextBlack, maxLines = 1, softWrap = false)
-                    Text(item.kapasitasW.toString(), Modifier.weight(0.18f), color = TextBlack, maxLines = 1, softWrap = false)
-                    Text(teksIter, Modifier.weight(0.26f), textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+                    Text(item.kapasitasW.toString(), Modifier.weight(0.16f), color = TextBlack, maxLines = 1, softWrap = false)
+                    Text(teksIter, Modifier.weight(0.24f), textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
                     Text(
                         text = teksRek,
-                        modifier = Modifier.weight(0.26f),
+                        modifier = Modifier.weight(0.24f),
                         textAlign = TextAlign.End,
-                        color = if (item.rekursifTimeout) Color(0xFFD32F2F) else TextBlack,
+                        color = if (item.rekursifStackOverflow) Color(0xFFD32F2F) else TextBlack,
                         maxLines = 1,
                         softWrap = false
                     )
-                    Text(item.skorOptimal.toString(), Modifier.weight(0.16f), textAlign = TextAlign.End, fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
+                    Text(
+                        text = teksRasio,
+                        modifier = Modifier.weight(0.22f),
+                        textAlign = TextAlign.End,
+                        fontWeight = FontWeight.Bold,
+                        color = TextBlack,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
@@ -2064,7 +2071,7 @@ fun GrafikRunningTimeKnapsack(
             verticalAlignment = Alignment.CenterVertically
         ) {
             LegendaGrafikItem(warna = warnaIteratif, label = "Iteratif O(n·W)")
-            LegendaGrafikItem(warna = warnaRekursif, label = "Rekursif O(2^n)")
+            LegendaGrafikItem(warna = warnaRekursif, label = "Rekursif Memo O(n·W)")
         }
 
         Spacer(modifier = Modifier.height(14.dp))
