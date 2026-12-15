@@ -1668,7 +1668,7 @@ fun AnalisisKompleksitasScreen(
                         inputSize = n,
                         kapasitasW = w,
                         waktuIteratif = hasil.waktuIteratif ?: lama.waktuIteratif,
-                        waktuRekursif = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.waktuRekursi else hasil.waktuRekursi,
+                        waktuRekursif = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.waktuRekursif else hasil.waktuRekursif,
                         rekursifTimeout = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.rekursifTimeout else hasil.rekursifTimeout,
                         skorOptimal = hasil.skorOptimal
                     )
@@ -1681,7 +1681,7 @@ fun AnalisisKompleksitasScreen(
                     pesanError = "Rekursif O(2^n) melewati batas 5 detik pada n=$n, hasil iteratif tetap dicatat."
                 }
             } catch (_: CancellationException) {
-                pesanError = "Pengujian dibatalkan."admin
+                pesanError = "Pengujian dibatalkan."
             } finally {
                 sedangMenguji = false
             }
@@ -2001,7 +2001,7 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
                 val teksIter = item.waktuIteratif?.let { String.format(Locale.US, "%.4f", it) } ?: "-"
                 val teksRek = when {
                     item.rekursifTimeout -> "> 5000 ms"
-                    item.waktuRekursi != null -> String.format(Locale.US, "%.4f", item.waktuRekursif)
+                    item.waktuRekursif != null -> String.format(Locale.US, "%.4f", item.waktuRekursif)
                     else -> "-"
                 }
 
