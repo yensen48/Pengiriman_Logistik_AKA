@@ -7,6 +7,10 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,25 +35,18 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.ShoppingCart
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -70,22 +67,28 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -97,11 +100,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class AgentOrder(
     val orderId: String,
@@ -123,8 +133,9 @@ data class AgentOrder(
 data class HasilUjiKnapsack(
     val inputSize: Int,
     val kapasitasW: Int,
-    val waktuIteratifMs: Double? = null,
-    val waktuRekursifMs: Double? = null,
+    val waktuIteratif: Double? = null,
+    val waktuRekursif: Double? = null,
+    val rekursifTimeout: Boolean = false,
     val skorOptimal: Int = 0
 )
 
@@ -133,6 +144,8 @@ enum class ModeAlgoritma(val label: String) {
     REKURSIF("Rekursif"),
     KEDUANYA("Keduanya")
 }
+
+private class KnapsackTimeoutException : RuntimeException()
 
 fun calculateDistance(
     lat1: Double,
@@ -273,28 +286,59 @@ fun solveKnapsackIterative(
     return selected
 }
 
-fun solveKnapsackRecursiveScore(
-    packages: List<AgentOrder>,
+fun solveKnapsackRecursiveFast(
+    weights: IntArray,
+    values: IntArray,
     n: Int,
-    remainingTime: Int
+    remainingTime: Int,
+    deadlineNs: Long,
+    counter: IntArray,
+    isStillActive: () -> Boolean
 ): Int {
     if (n == 0 || remainingTime <= 0) return 0
 
-    val current = packages[n - 1]
-    return if (current.deliveryDuration > remainingTime) {
-        solveKnapsackRecursiveScore(packages, n - 1, remainingTime)
+    counter[0]++
+    if ((counter[0] and 0xFFFF) == 0) {
+        if (!isStillActive()) {
+            throw CancellationException("Pengujian dihentikan pengguna")
+        }
+        if (System.nanoTime() > deadlineNs) {
+            throw KnapsackTimeoutException()
+        }
+    }
+
+    val idx = n - 1
+    val weight = weights[idx]
+    return if (weight > remainingTime) {
+        solveKnapsackRecursiveFast(
+            weights,
+            values,
+            idx,
+            remainingTime,
+            deadlineNs,
+            counter,
+            isStillActive
+        )
     } else {
-        val ambilPaket = current.priorityScore + solveKnapsackRecursiveScore(
-            packages,
-            n - 1,
-            remainingTime - current.deliveryDuration
+        val ambilPaket = values[idx] + solveKnapsackRecursiveFast(
+            weights,
+            values,
+            idx,
+            remainingTime - weight,
+            deadlineNs,
+            counter,
+            isStillActive
         )
-        val lewatiPaket = solveKnapsackRecursiveScore(
-            packages,
-            n - 1,
-            remainingTime
+        val lewatiPaket = solveKnapsackRecursiveFast(
+            weights,
+            values,
+            idx,
+            remainingTime,
+            deadlineNs,
+            counter,
+            isStillActive
         )
-        maxOf(ambilPaket, lewatiPaket)
+        if (ambilPaket > lewatiPaket) ambilPaket else lewatiPaket
     }
 }
 
@@ -305,42 +349,10 @@ fun ukurWaktuEksekusiMs(blokKode: () -> Unit): Double {
     return (selesai - mulai) / 1_000_000.0
 }
 
-fun sortMapByCustomOrder(
-    stats: Map<String, Int>,
-    customOrder: List<String>
-): List<Pair<String, Int>> {
-    val result = mutableListOf<Pair<String, Int>>()
-
-    for (key in customOrder) {
-        val match = stats.keys.find {
-            it.equals(key, ignoreCase = true)
-        }
-
-        if (match != null) {
-            result.add(Pair(match, stats[match]!!))
-        }
-    }
-
-    val remaining = stats.filterKeys { k ->
-        customOrder.none {
-            it.equals(k, ignoreCase = true)
-        }
-    }.map {
-        Pair(it.key, it.value)
-    }.sortedByDescending {
-        it.second
-    }
-
-    result.addAll(remaining)
-
-    return result
-}
-
 enum class AppScreen {
     ANTREAN,
     ANALISIS,
-    RIWAYAT,
-    STATISTIK
+    RIWAYAT
 }
 
 val BrandYellow = Color(0xFFFFCA28)
@@ -585,8 +597,8 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
 
     val context = LocalContext.current
 
-    var allOrders by remember {
-        mutableStateOf(loadAgentData(context))
+    val allOrders = remember {
+        loadAgentData(context)
     }
 
     val ordersByArea = remember(allOrders) {
@@ -615,10 +627,6 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
 
     var searchQuery by remember {
         mutableStateOf("")
-    }
-
-    var showAddOrderDialog by remember {
-        mutableStateOf(false)
     }
 
     val selectedArea = areas.getOrNull(selectedTabIndex) ?: ""
@@ -675,72 +683,6 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
     ) {
         val orderMap = currentAreaOrders.associateBy { it.orderId }
         dispatchedOrders.asReversed().mapNotNull { orderMap[it] }
-    }
-
-    val weatherStats = remember(dispatchedAreaOrders) {
-        dispatchedAreaOrders
-            .groupingBy { it.weather }
-            .eachCount()
-    }
-
-    val trafficStats = remember(dispatchedAreaOrders) {
-        dispatchedAreaOrders
-            .groupingBy { it.traffic }
-            .eachCount()
-    }
-
-    val categoryStats = remember(dispatchedAreaOrders) {
-        dispatchedAreaOrders
-            .groupingBy { it.category }
-            .eachCount()
-    }
-
-    val vehicleStats = remember(dispatchedAreaOrders) {
-        dispatchedAreaOrders
-            .groupingBy { it.vehicleRequired }
-            .eachCount()
-    }
-
-    val orderedTrafficStats = remember(trafficStats) {
-        sortMapByCustomOrder(
-            trafficStats,
-            listOf("Jam", "High", "Medium", "Low")
-        )
-    }
-
-    val orderedWeatherStats = remember(weatherStats) {
-        sortMapByCustomOrder(
-            weatherStats,
-            listOf(
-                "Stormy",
-                "Sandstorms",
-                "Fog",
-                "Windy",
-                "Cloudy",
-                "Sunny"
-            )
-        )
-    }
-
-    val orderedCategoryStats = remember(categoryStats) {
-        categoryStats.entries
-            .map {
-                Pair(it.key, it.value)
-            }
-            .sortedByDescending {
-                it.second
-            }
-            .take(5)
-    }
-
-    val orderedVehicleStats = remember(vehicleStats) {
-        vehicleStats.entries
-            .map {
-                Pair(it.key, it.value)
-            }
-            .sortedByDescending {
-                it.second
-            }
     }
 
     Scaffold(
@@ -833,24 +775,6 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
             }
         },
 
-        floatingActionButton = {
-            if (currentScreen == AppScreen.ANTREAN) {
-
-                FloatingActionButton(
-                    onClick = {
-                        showAddOrderDialog = true
-                    },
-                    containerColor = BrandYellow,
-                    contentColor = TextBlack
-                ) {
-                    Icon(
-                        Icons.Default.Add,
-                        contentDescription = "Tambah Order"
-                    )
-                }
-            }
-        },
-
         bottomBar = {
             NavigationBar(
                 containerColor = Color.White
@@ -922,32 +846,6 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
                     label = {
                         Text(
                             text = "Riwayat",
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = BrandYellow,
-                        selectedTextColor = TextBlack,
-                        indicatorColor = SoftYellow
-                    )
-                )
-
-                NavigationBarItem(
-                    selected = currentScreen == AppScreen.STATISTIK,
-                    onClick = {
-                        currentScreen = AppScreen.STATISTIK
-                    },
-                    icon = {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = "Statistik"
-                        )
-                    },
-                    label = {
-                        Text(
-                            text = "Statistik",
                             fontSize = 11.sp,
                             maxLines = 1,
                             softWrap = false
@@ -1329,7 +1227,7 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
                     }
 
                     item {
-                        Spacer(modifier = Modifier.height(80.dp))
+                        Spacer(modifier = Modifier.height(24.dp))
                     }
                 }
             }
@@ -1665,371 +1563,7 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
                     }
                 }
             }
-
-            AppScreen.STATISTIK -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-
-                    item {
-                        Text(
-                            text = "Statistik Real-Time: $selectedArea",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = TextBlack
-                        )
-                    }
-
-                    if (dispatchedAreaOrders.isEmpty()) {
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = SoftYellow
-                                )
-                            ) {
-                                val annotatedString = buildAnnotatedString {
-
-                                    append(
-                                        "BELUM ADA PAKET YANG DITUGASKAN KE KURIR DI AREA INI. SILAKAN KEMBALI KE TAB "
-                                    )
-
-                                    pushStringAnnotation(
-                                        tag = "nav_penugasan",
-                                        annotation = "nav_penugasan"
-                                    )
-
-                                    withStyle(
-                                        style = SpanStyle(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = TextBlack
-                                        )
-                                    ) {
-                                        append("PENUGASAN")
-                                    }
-
-                                    pop()
-
-                                    append(
-                                        " DAN TUGASKAN KE KURIR UNTUK MULAI MELIHAT STATISTIK LAPANGAN."
-                                    )
-                                }
-
-                                ClickableText(
-                                    text = annotatedString,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = TextBlack,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    modifier = Modifier.padding(20.dp),
-                                    onClick = { offset ->
-
-                                        annotatedString
-                                            .getStringAnnotations(
-                                                tag = "nav_penugasan",
-                                                start = offset,
-                                                end = offset
-                                            )
-                                            .firstOrNull()
-                                            ?.let {
-                                                currentScreen = AppScreen.ANTREAN
-                                            }
-                                    }
-                                )
-                            }
-                        }
-
-                    } else {
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(2.dp),
-                                colors = CardDefaults.cardColors(Color.White)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    SimpleBarChart(
-                                        title = "Kebutuhan Kendaraan",
-                                        data = orderedVehicleStats,
-                                        barColor = BrandYellow
-                                    )
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(2.dp),
-                                colors = CardDefaults.cardColors(Color.White)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    SimpleBarChart(
-                                        title = "Lalu Lintas (Terburuk -> Lancar)",
-                                        data = orderedTrafficStats,
-                                        barColor = Color(0xFFEF4444)
-                                    )
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(2.dp),
-                                colors = CardDefaults.cardColors(Color.White)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    SimpleBarChart(
-                                        title = "Cuaca (Terburuk -> Cerah)",
-                                        data = orderedWeatherStats,
-                                        barColor = Color(0xFF3B82F6)
-                                    )
-                                }
-                            }
-                        }
-
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = CardDefaults.cardElevation(2.dp),
-                                colors = CardDefaults.cardColors(Color.White)
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp)
-                                ) {
-                                    SimpleBarChart(
-                                        title = "Kategori Barang Tertinggi (Top 5)",
-                                        data = orderedCategoryStats,
-                                        barColor = Color(0xFF10B981)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
-    }
-
-    if (showAddOrderDialog) {
-
-        var inputOrderId by remember {
-            mutableStateOf("")
-        }
-
-        var inputArea by remember {
-            mutableStateOf(selectedArea)
-        }
-
-        var expandedAreaDropdown by remember {
-            mutableStateOf(false)
-        }
-
-        var inputCategory by remember {
-            mutableStateOf("")
-        }
-
-        var inputDuration by remember {
-            mutableStateOf("")
-        }
-
-        AlertDialog(
-            onDismissRequest = {
-                showAddOrderDialog = false
-            },
-
-            title = {
-                Text(
-                    "Tambah Order Manual",
-                    fontWeight = FontWeight.Bold
-                )
-            },
-
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-
-                    OutlinedTextField(
-                        value = inputOrderId,
-                        onValueChange = {
-                            inputOrderId = it
-                        },
-                        label = {
-                            Text("Order ID")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = BrandYellow,
-                            focusedLabelColor = TextBlack
-                        )
-                    )
-
-                    ExposedDropdownMenuBox(
-                        expanded = expandedAreaDropdown,
-                        onExpandedChange = {
-                            expandedAreaDropdown = !expandedAreaDropdown
-                        }
-                    ) {
-
-                        OutlinedTextField(
-                            value = inputArea,
-                            onValueChange = {},
-                            readOnly = true,
-                            label = {
-                                Text("Area Tujuan")
-                            },
-                            trailingIcon = {
-                                ExposedDropdownMenuDefaults.TrailingIcon(
-                                    expanded = expandedAreaDropdown
-                                )
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .menuAnchor(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = BrandYellow,
-                                focusedLabelColor = TextBlack
-                            )
-                        )
-
-                        ExposedDropdownMenu(
-                            expanded = expandedAreaDropdown,
-                            onDismissRequest = {
-                                expandedAreaDropdown = false
-                            }
-                        ) {
-
-                            areas.forEach { areaSelection ->
-
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(areaSelection)
-                                    },
-                                    onClick = {
-                                        inputArea = areaSelection
-                                        expandedAreaDropdown = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = inputCategory,
-                        onValueChange = {
-                            inputCategory = it
-                        },
-                        label = {
-                            Text("Kategori Barang")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = BrandYellow,
-                            focusedLabelColor = TextBlack
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = inputDuration,
-                        onValueChange = {
-                            inputDuration = it
-                        },
-                        label = {
-                            Text("Estimasi Waktu (Menit)")
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number
-                        ),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = BrandYellow,
-                            focusedLabelColor = TextBlack
-                        )
-                    )
-                }
-            },
-
-            confirmButton = {
-
-                Button(
-                    onClick = {
-
-                        val durationVal =
-                            inputDuration.toIntOrNull() ?: 60
-
-                        val newOrder = AgentOrder(
-                            orderId = inputOrderId.ifBlank {
-                                "MANUAL-${System.currentTimeMillis().toString().takeLast(6)}"
-                            },
-                            category = inputCategory.ifBlank {
-                                "General"
-                            },
-                            orderTime = "Sekarang",
-                            pickupTime = "-",
-                            weather = "Sunny",
-                            traffic = "Low",
-                            vehicleRequired = "motorcycle",
-                            area = inputArea.ifBlank {
-                                selectedArea
-                            },
-                            deliveryDuration = durationVal,
-                            priorityScore = maxOf(
-                                1,
-                                100 - durationVal
-                            ),
-                            storeLat = 0.0,
-                            storeLon = 0.0,
-                            dropLat = 0.0,
-                            dropLon = 0.0
-                        )
-
-                        allOrders = allOrders + newOrder
-                        showAddOrderDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = BrandYellow
-                    )
-                ) {
-                    Text(
-                        "Simpan",
-                        color = TextBlack,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            },
-
-            dismissButton = {
-
-                TextButton(
-                    onClick = {
-                        showAddOrderDialog = false
-                    }
-                ) {
-                    Text(
-                        "Batal",
-                        color = TextGray
-                    )
-                }
-            }
-        )
     }
 }
 
@@ -2043,14 +1577,26 @@ fun AnalisisKompleksitasScreen(
     var kapasitasText by remember { mutableStateOf(kapasitasDefault.toString()) }
     var modeTerpilih by remember { mutableStateOf(ModeAlgoritma.KEDUANYA) }
     var pesanError by remember { mutableStateOf("") }
+    var sedangMenguji by remember { mutableStateOf(false) }
+    var jobPengujian by remember { mutableStateOf<Job?>(null) }
     val daftarHasil = remember { mutableStateListOf<HasilUjiKnapsack>() }
+    val coroutineScope = rememberCoroutineScope()
 
+    val batasWaktuRekursif = 5_000L
     val warnaIteratif = Color(0xFF1E3A8A)
     val warnaRekursif = Color(0xFFD97706)
-    val presetUkuran = listOf(5, 10, 15, 20, 25)
+    val presetUkuran = listOf(5, 10, 15, 25, 30)
     val presetKapasitas = listOf(120, 300, 600, 1200)
 
+    DisposableEffect(Unit) {
+        onDispose {
+            jobPengujian?.cancel()
+        }
+    }
+
     fun jalankanPengujian(n: Int, w: Int) {
+        if (sedangMenguji) return
+
         if (n <= 0 || n > datasetPaket.size) {
             pesanError = "Masukkan N antara 1 hingga ${datasetPaket.size}"
             return
@@ -2059,49 +1605,86 @@ fun AnalisisKompleksitasScreen(
             pesanError = "Masukkan kapasitas W antara 1 hingga 10000 menit"
             return
         }
-        if (n > 28 && modeTerpilih != ModeAlgoritma.ITERATIF) {
-            pesanError = "Maksimal N = 28 untuk mode Rekursif O(2^n) agar aplikasi tidak macet"
-            return
-        }
 
         pesanError = ""
+        sedangMenguji = true
+        val modeSaatIni = modeTerpilih
         val sampel = datasetPaket.take(n)
-        var skorHasil = 0
 
-        val waktuIter = if (modeTerpilih == ModeAlgoritma.ITERATIF || modeTerpilih == ModeAlgoritma.KEDUANYA) {
-            ukurWaktuEksekusiMs {
-                val terpilih = solveKnapsackIterative(sampel, w)
-                skorHasil = terpilih.sumOf { it.priorityScore }
+        jobPengujian = coroutineScope.launch {
+            try {
+                val hasil = withContext(Dispatchers.Default) {
+                    var skor = 0
+                    var timeoutTerjadi = false
+
+                    val iterMs = if (modeSaatIni == ModeAlgoritma.ITERATIF || modeSaatIni == ModeAlgoritma.KEDUANYA) {
+                        ukurWaktuEksekusiMs {
+                            val terpilih = solveKnapsackIterative(sampel, w)
+                            skor = terpilih.sumOf { it.priorityScore }
+                        }
+                    } else null
+
+                    val rekMs = if (modeSaatIni == ModeAlgoritma.REKURSIF || modeSaatIni == ModeAlgoritma.KEDUANYA) {
+                        val weights = IntArray(sampel.size) { sampel[it].deliveryDuration }
+                        val values = IntArray(sampel.size) { sampel[it].priorityScore }
+                        val counter = IntArray(1)
+                        val deadlineNs = System.nanoTime() + (batasWaktuRekursif * 1_000_000L)
+
+                        try {
+                            ukurWaktuEksekusiMs {
+                                skor = solveKnapsackRecursiveFast(
+                                    weights = weights,
+                                    values = values,
+                                    n = sampel.size,
+                                    remainingTime = w,
+                                    deadlineNs = deadlineNs,
+                                    counter = counter,
+                                    isStillActive = { isActive }
+                                )
+                            }
+                        } catch (_: KnapsackTimeoutException) {
+                            timeoutTerjadi = true
+                            if (skor == 0) {
+                                skor = solveKnapsackIterative(sampel, w).sumOf { it.priorityScore }
+                            }
+                            null
+                        }
+                    } else null
+
+                    HasilUjiKnapsack(
+                        inputSize = n,
+                        kapasitasW = w,
+                        waktuIteratif = iterMs,
+                        waktuRekursif = rekMs,
+                        rekursifTimeout = timeoutTerjadi,
+                        skorOptimal = skor
+                    )
+                }
+
+                val indexLama = daftarHasil.indexOfFirst { it.inputSize == n && it.kapasitasW == w }
+                if (indexLama >= 0) {
+                    val lama = daftarHasil[indexLama]
+                    daftarHasil[indexLama] = HasilUjiKnapsack(
+                        inputSize = n,
+                        kapasitasW = w,
+                        waktuIteratif = hasil.waktuIteratif ?: lama.waktuIteratif,
+                        waktuRekursif = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.waktuRekursi else hasil.waktuRekursi,
+                        rekursifTimeout = if (modeSaatIni == ModeAlgoritma.ITERATIF) lama.rekursifTimeout else hasil.rekursifTimeout,
+                        skorOptimal = hasil.skorOptimal
+                    )
+                } else {
+                    daftarHasil.add(hasil)
+                    daftarHasil.sortWith(compareBy({ it.inputSize }, { it.kapasitasW }))
+                }
+
+                if (hasil.rekursifTimeout) {
+                    pesanError = "Rekursif O(2^n) melewati batas 5 detik pada n=$n, hasil iteratif tetap dicatat."
+                }
+            } catch (_: CancellationException) {
+                pesanError = "Pengujian dibatalkan."admin
+            } finally {
+                sedangMenguji = false
             }
-        } else null
-
-        val waktuRek = if (modeTerpilih == ModeAlgoritma.REKURSIF || modeTerpilih == ModeAlgoritma.KEDUANYA) {
-            ukurWaktuEksekusiMs {
-                skorHasil = solveKnapsackRecursiveScore(sampel, sampel.size, w)
-            }
-        } else null
-
-        val indexLama = daftarHasil.indexOfFirst { it.inputSize == n && it.kapasitasW == w }
-        if (indexLama >= 0) {
-            val lama = daftarHasil[indexLama]
-            daftarHasil[indexLama] = HasilUjiKnapsack(
-                inputSize = n,
-                kapasitasW = w,
-                waktuIteratifMs = waktuIter ?: lama.waktuIteratifMs,
-                waktuRekursifMs = waktuRek ?: lama.waktuRekursifMs,
-                skorOptimal = skorHasil
-            )
-        } else {
-            daftarHasil.add(
-                HasilUjiKnapsack(
-                    inputSize = n,
-                    kapasitasW = w,
-                    waktuIteratifMs = waktuIter,
-                    waktuRekursifMs = waktuRek,
-                    skorOptimal = skorHasil
-                )
-            )
-            daftarHasil.sortWith(compareBy({ it.inputSize }, { it.kapasitasW }))
         }
     }
 
@@ -2147,7 +1730,7 @@ fun AnalisisKompleksitasScreen(
                         ModeAlgoritma.entries.forEach { mode ->
                             FilterChip(
                                 selected = modeTerpilih == mode,
-                                onClick = { modeTerpilih = mode },
+                                onClick = { if (!sedangMenguji) modeTerpilih = mode },
                                 label = {
                                     Text(
                                         text = mode.label,
@@ -2199,6 +1782,7 @@ fun AnalisisKompleksitasScreen(
                                     val wVal = kapasitasText.toIntOrNull() ?: kapasitasDefault
                                     jalankanPengujian(presetN, wVal)
                                 },
+                                enabled = !sedangMenguji,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
@@ -2253,6 +1837,7 @@ fun AnalisisKompleksitasScreen(
                                     val nVal = inputSizeText.toIntOrNull() ?: 10
                                     jalankanPengujian(nVal, presetW)
                                 },
+                                enabled = !sedangMenguji,
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
@@ -2282,28 +1867,45 @@ fun AnalisisKompleksitasScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
-                            onClick = {
-                                val n = inputSizeText.toIntOrNull()
-                                val w = kapasitasText.toIntOrNull()
-                                if (n == null || w == null) {
-                                    pesanError = "Masukkan angka bulat yang valid untuk n dan W"
-                                } else {
-                                    jalankanPengujian(n, w)
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BrandYellow,
-                                contentColor = TextBlack
-                            )
-                        ) {
-                            Text("Jalankan Uji", fontWeight = FontWeight.Bold)
+                        if (sedangMenguji) {
+                            Button(
+                                onClick = {
+                                    jobPengujian?.cancel()
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFFD32F2F),
+                                    contentColor = Color.White
+                                )
+                            ) {
+                                Text("Hentikan", fontWeight = FontWeight.Bold)
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    val n = inputSizeText.toIntOrNull()
+                                    val w = kapasitasText.toIntOrNull()
+                                    if (n == null || w == null) {
+                                        pesanError = "Masukkan angka bulat yang valid untuk n dan W"
+                                    } else {
+                                        jalankanPengujian(n, w)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = BrandYellow,
+                                    contentColor = TextBlack
+                                )
+                            ) {
+                                Text("Jalankan Uji", fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         OutlinedButton(
                             onClick = {
+                                jobPengujian?.cancel()
                                 daftarHasil.clear()
                                 pesanError = ""
                             },
@@ -2345,7 +1947,7 @@ fun AnalisisKompleksitasScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Grafik Running Time (ms)",
+                        text = "Grafik Running Time",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = TextBlack
@@ -2382,8 +1984,8 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
         ) {
             Text("n", Modifier.weight(0.14f), fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
             Text("W", Modifier.weight(0.18f), fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("Iteratif (ms)", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
-            Text("Rekursif (ms)", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("Iteratif", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+            Text("Rekursif", Modifier.weight(0.26f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
             Text("Skor", Modifier.weight(0.16f), fontWeight = FontWeight.Bold, textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
         }
 
@@ -2396,8 +1998,12 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
             )
         } else {
             data.forEach { item ->
-                val teksIter = item.waktuIteratifMs?.let { String.format(Locale.US, "%.4f", it) } ?: "-"
-                val teksRek = item.waktuRekursifMs?.let { String.format(Locale.US, "%.4f", it) } ?: "-"
+                val teksIter = item.waktuIteratif?.let { String.format(Locale.US, "%.4f", it) } ?: "-"
+                val teksRek = when {
+                    item.rekursifTimeout -> "> 5000 ms"
+                    item.waktuRekursi != null -> String.format(Locale.US, "%.4f", item.waktuRekursif)
+                    else -> "-"
+                }
 
                 Row(
                     modifier = Modifier
@@ -2407,7 +2013,14 @@ fun TabelPerbandinganKnapsack(data: List<HasilUjiKnapsack>) {
                     Text(item.inputSize.toString(), Modifier.weight(0.14f), color = TextBlack, maxLines = 1, softWrap = false)
                     Text(item.kapasitasW.toString(), Modifier.weight(0.18f), color = TextBlack, maxLines = 1, softWrap = false)
                     Text(teksIter, Modifier.weight(0.26f), textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
-                    Text(teksRek, Modifier.weight(0.26f), textAlign = TextAlign.End, color = TextBlack, maxLines = 1, softWrap = false)
+                    Text(
+                        text = teksRek,
+                        modifier = Modifier.weight(0.26f),
+                        textAlign = TextAlign.End,
+                        color = if (item.rekursifTimeout) Color(0xFFD32F2F) else TextBlack,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Text(item.skorOptimal.toString(), Modifier.weight(0.16f), textAlign = TextAlign.End, fontWeight = FontWeight.Bold, color = TextBlack, maxLines = 1, softWrap = false)
                 }
             }
@@ -2421,23 +2034,51 @@ fun GrafikRunningTimeKnapsack(
     warnaIteratif: Color,
     warnaRekursif: Color
 ) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    fun ubahZoom(targetScale: Float) {
+        val clampedScale = targetScale.coerceIn(1f, 50f)
+        val paddingKiri = 16f
+        val paddingBawah = 16f
+        val lebarArea = (canvasSize.width - paddingKiri).coerceAtLeast(1f)
+        val tinggiArea = (canvasSize.height - paddingBawah).coerceAtLeast(1f)
+        val maxPanX = lebarArea * (clampedScale - 1f)
+        val maxPanY = tinggiArea * (clampedScale - 1f)
+
+        scale = clampedScale
+        panOffset = if (clampedScale == 1f) {
+            Offset.Zero
+        } else {
+            Offset(
+                x = panOffset.x.coerceIn(-maxPanX, 0f),
+                y = panOffset.y.coerceIn(0f, maxPanY)
+            )
+        }
+    }
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LegendaGrafikItem(warna = warnaIteratif, label = "Iteratif DP O(n·W)")
+            LegendaGrafikItem(warna = warnaIteratif, label = "Iteratif O(n·W)")
             LegendaGrafikItem(warna = warnaRekursif, label = "Rekursif O(2^n)")
         }
 
         Spacer(modifier = Modifier.height(14.dp))
 
         if (data.isEmpty()) {
+            if (scale != 1f || panOffset != Offset.Zero) {
+                scale = 1f
+                panOffset = Offset.Zero
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(180.dp)
-                    .background(BgLight, RoundedCornerShape(12.dp)),
+                    .background(color = BgLight, shape = RoundedCornerShape(12.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -2450,39 +2091,108 @@ fun GrafikRunningTimeKnapsack(
         }
 
         val maxWaktu = data.maxOf {
-            maxOf(it.waktuIteratifMs ?: 0.0, it.waktuRekursifMs ?: 0.0)
+            maxOf(it.waktuIteratif ?: 0.0, it.waktuRekursif ?: 0.0)
         }.coerceAtLeast(0.0001)
 
-        Text(
-            text = "Maks: ${String.format(Locale.US, "%.2f", maxWaktu)} ms",
-            style = MaterialTheme.typography.labelSmall,
-            color = TextGray
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Maks tampil: ${String.format(Locale.US, "%.2f", maxWaktu / scale)} ms",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextGray
+            )
 
-        Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = { ubahZoom(scale / 1.5f) },
+                    enabled = scale > 1f,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("-", fontWeight = FontWeight.Bold, color = TextBlack)
+                }
+
+                OutlinedButton(
+                    onClick = { ubahZoom(1f) },
+                    enabled = scale > 1f,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text(
+                        text = "${String.format(Locale.US, "%.1f", scale)}x",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextBlack
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { ubahZoom(scale * 1.5f) },
+                    enabled = scale < 50f,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp),
+                    shape = RoundedCornerShape(8.dp)
+                ) {
+                    Text("+", fontWeight = FontWeight.Bold, color = TextBlack)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(200.dp)
+                .height(210.dp)
+                .clipToBounds()
+                .onSizeChanged { canvasSize = it }
+                .pointerInput(canvasSize) {
+                    val paddingKiri = 16f
+                    val paddingBawah = 16f
+                    val lebarArea = (canvasSize.width - paddingKiri).coerceAtLeast(1f)
+                    val tinggiArea = (canvasSize.height - paddingBawah).coerceAtLeast(1f)
+
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val pointerCount = event.changes.count { it.pressed }
+
+                            if (pointerCount > 1 || scale > 1f) {
+                                val newScale = (scale * zoomChange).coerceIn(1f, 50f)
+                                val maxPanX = lebarArea * (newScale - 1f)
+                                val maxPanY = tinggiArea * (newScale - 1f)
+
+                                scale = newScale
+                                panOffset = if (newScale == 1f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        x = (panOffset.x + panChange.x).coerceIn(-maxPanX, 0f),
+                                        y = (panOffset.y + panChange.y).coerceIn(0f, maxPanY)
+                                    )
+                                }
+                                event.changes.forEach {
+                                    if (it.positionChanged()) it.consume()
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
         ) {
             val paddingKiri = 16f
             val paddingBawah = 16f
             val lebarArea = size.width - paddingKiri
             val tinggiArea = size.height - paddingBawah
-
-            drawLine(
-                color = Color.LightGray,
-                start = Offset(paddingKiri, 0f),
-                end = Offset(paddingKiri, tinggiArea),
-                strokeWidth = 3f
-            )
-            drawLine(
-                color = Color.LightGray,
-                start = Offset(paddingKiri, tinggiArea),
-                end = Offset(size.width, tinggiArea),
-                strokeWidth = 3f
-            )
 
             val jarakX = if (data.size > 1) lebarArea / (data.size - 1) else lebarArea / 2f
 
@@ -2492,8 +2202,11 @@ fun GrafikRunningTimeKnapsack(
 
                 data.forEachIndexed { index, item ->
                     val nilai = ambilNilai(item) ?: return@forEachIndexed
-                    val x = if (data.size > 1) paddingKiri + (index * jarakX) else paddingKiri + jarakX
-                    val y = tinggiArea - ((nilai / maxWaktu).toFloat() * (tinggiArea - 16f))
+                    val baseX = if (data.size > 1) paddingKiri + (index * jarakX) else paddingKiri + jarakX
+                    val baseY = tinggiArea - ((nilai / maxWaktu).toFloat() * (tinggiArea - 16f))
+
+                    val x = paddingKiri + ((baseX - paddingKiri) * scale) + panOffset.x
+                    val y = tinggiArea - ((tinggiArea - baseY) * scale) + panOffset.y
 
                     if (titikAwal) {
                         path.moveTo(x, y)
@@ -2516,8 +2229,21 @@ fun GrafikRunningTimeKnapsack(
                 )
             }
 
-            gambarKurva({ it.waktuIteratifMs }, warnaIteratif)
-            gambarKurva({ it.waktuRekursifMs }, warnaRekursif)
+            gambarKurva({ it.waktuIteratif }, warnaIteratif)
+            gambarKurva({ it.waktuRekursif }, warnaRekursif)
+
+            drawLine(
+                color = Color.LightGray,
+                start = Offset(paddingKiri, 0f),
+                end = Offset(paddingKiri, tinggiArea),
+                strokeWidth = 3f
+            )
+            drawLine(
+                color = Color.LightGray,
+                start = Offset(paddingKiri, tinggiArea),
+                end = Offset(size.width, tinggiArea),
+                strokeWidth = 3f
+            )
         }
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -2583,103 +2309,5 @@ fun DashboardMetric(
             fontWeight = FontWeight.Black,
             color = color
         )
-    }
-}
-
-@Composable
-fun SimpleBarChart(
-    title: String,
-    data: List<Pair<String, Int>>,
-    barColor: Color
-) {
-
-    val maxValue =
-        data.maxOfOrNull { it.second }?.toFloat() ?: 1f
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp)
-    ) {
-
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-            color = TextBlack
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        data.forEach { (key, value) ->
-
-            val label = when (key.lowercase()) {
-
-                "jam" -> "Macet Total"
-                "high" -> "Padat"
-                "medium" -> "Sedang"
-                "low" -> "Lancar"
-                "stormy" -> "Badai"
-                "sandstorms" -> "Badai Pasir"
-                "fog" -> "Berkabut"
-                "windy" -> "Angin Kencang"
-                "cloudy" -> "Berawan"
-                "sunny" -> "Cerah"
-                "motorcycle" -> "Motor"
-                "scooter" -> "Skuter"
-                "electric_scooter" -> "Skuter Listrik"
-                "nan", "" -> "Tidak Diketahui"
-                else -> key
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 6.dp)
-            ) {
-
-                Text(
-                    text = label,
-                    modifier = Modifier.weight(0.38f),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextBlack,
-                    maxLines = 1
-                )
-
-                Box(
-                    modifier = Modifier
-                        .weight(0.47f)
-                        .height(12.dp)
-                        .background(
-                            BgLight,
-                            RoundedCornerShape(6.dp)
-                        )
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(
-                                if (maxValue > 0)
-                                    value / maxValue
-                                else
-                                    0f
-                            )
-                            .height(12.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(barColor)
-                    )
-                }
-
-                Text(
-                    text = value.toString(),
-                    modifier = Modifier
-                        .weight(0.15f)
-                        .padding(start = 8.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextBlack,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
     }
 }
