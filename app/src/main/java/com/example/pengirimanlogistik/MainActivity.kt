@@ -4,15 +4,19 @@ import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,15 +24,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,15 +64,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -81,18 +83,31 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -100,7 +115,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.io.BufferedReader
@@ -112,6 +129,45 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val HeaderMaxHeight = 196.dp
+private val HeaderMinHeight = 96.dp
+private val HeaderMaxCurve = 32.dp
+private val HeaderTabOverlap = 4.dp
+private val HeaderTabTopPadding = 6.dp
+
+class BottomCurveShape(private val curveHeightPx: Float) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val path = Path().apply {
+            if (curveHeightPx <= 0.5f) {
+                moveTo(0f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width, size.height)
+                lineTo(0f, size.height)
+                close()
+            } else {
+                val h = curveHeightPx.coerceAtMost(size.height / 2f)
+                moveTo(0f, 0f)
+                lineTo(size.width, 0f)
+                lineTo(size.width, size.height - h)
+                cubicTo(
+                    size.width * 0.72f,
+                    size.height + (h / 3f),
+                    size.width * 0.28f,
+                    size.height + (h / 3f),
+                    0f,
+                    size.height - h
+                )
+                close()
+            }
+        }
+        return Outline.Generic(path)
+    }
+}
 
 data class AgentOrder(
     val orderId: String,
@@ -579,6 +635,159 @@ fun LoginScreen(onLoginSuccess: () -> Unit) {
     }
 }
 
+@Composable
+fun TombolKeluar(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(50),
+        color = Color.White.copy(alpha = 0.94f),
+        shadowElevation = 3.dp,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = "Keluar",
+                tint = TextBlack,
+                modifier = Modifier.size(15.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Keluar",
+                color = TextBlack,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+fun HeaderOperasionalGudang(
+    areas: List<String>,
+    selectedTabIndex: Int,
+    collapseFraction: Float,
+    onTabSelected: (Int) -> Unit
+) {
+    val density = LocalDensity.current
+    val currentImageHeight = HeaderMaxHeight - (HeaderMaxHeight - HeaderMinHeight) * collapseFraction
+    val currentCurveDp = HeaderMaxCurve * (1f - collapseFraction)
+    val currentCurvePx = with(density) { currentCurveDp.toPx() }
+    val fadeStart = 0.45f + (0.30f * collapseFraction)
+    val fadeMid = 0.78f + (0.12f * collapseFraction)
+    val fadeAlphaScale = 1f - (0.55f * collapseFraction)
+    val tabScrollState = rememberScrollState()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color.White)
+                .statusBarsPadding()
+        )
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (areas.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            top = (currentImageHeight - currentCurveDp - HeaderTabOverlap)
+                                .coerceAtLeast(0.dp)
+                        ),
+                    shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                    color = Color.White,
+                    shadowElevation = 2.dp
+                ) {
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                top = currentCurveDp + HeaderTabOverlap + HeaderTabTopPadding,
+                                bottom = 10.dp
+                            )
+                    ) {
+                        val minRowWidth = maxWidth
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(tabScrollState)
+                                .widthIn(min = minRowWidth)
+                                .padding(horizontal = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(
+                                6.dp,
+                                Alignment.CenterHorizontally
+                            ),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            areas.forEachIndexed { index, areaName ->
+                                val isSelected = selectedTabIndex == index
+                                Surface(
+                                    onClick = { onTabSelected(index) },
+                                    shape = RoundedCornerShape(50),
+                                    color = if (isSelected) BrandYellow else BgLight,
+                                    border = if (isSelected) null else BorderStroke(
+                                        1.dp,
+                                        Color(0xFFE2E8F0)
+                                    )
+                                ) {
+                                    Text(
+                                        text = areaName,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSelected) TextBlack else TextGray,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(
+                                            horizontal = 12.dp,
+                                            vertical = 7.dp
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(currentImageHeight)
+                    .clip(BottomCurveShape(currentCurvePx))
+                    .background(Color.White)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.bg_operasional_gudang),
+                    contentDescription = "Operasional Gudang",
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                fadeStart to Color.Transparent,
+                                fadeMid to Color(0xFF1E1E1E).copy(alpha = 0.20f * fadeAlphaScale),
+                                1.0f to Color(0xFF1E1E1E).copy(alpha = 0.48f * fadeAlphaScale)
+                            )
+                        )
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AgentDashboardScreen(onLogout: () -> Unit) {
@@ -673,105 +882,57 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
         dispatchedOrders.asReversed().mapNotNull { orderMap[it] }
     }
 
-    Scaffold(
-        topBar = {
-            Column {
+    val density = LocalDensity.current
+    val collapseRangePx = with(density) { (HeaderMaxHeight - HeaderMinHeight).toPx() }
+    var headerOffsetPx by remember { mutableFloatStateOf(0f) }
+    val collapseFraction = if (collapseRangePx > 0f) {
+        (-headerOffsetPx / collapseRangePx).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
-                TopAppBar(
-                    title = {
-                        Text(
-                            "Logistics Hub Center",
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    },
-                    actions = {
-                        TextButton(
-                            onClick = onLogout
-                        ) {
-                            Icon(
-                                Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = "Keluar",
-                                modifier = Modifier.size(18.dp)
-                            )
+    val antreanListState = rememberLazyListState()
+    val riwayatListState = rememberLazyListState()
+    val activeListState =
+        if (currentScreen == AppScreen.ANTREAN) antreanListState else riwayatListState
 
-                            Spacer(modifier = Modifier.width(4.dp))
-
-                            Text("Keluar")
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.White,
-                        titleContentColor = TextBlack
-                    )
-                )
-
-                if (areas.isNotEmpty() && currentScreen != AppScreen.ANALISIS) {
-                    ScrollableTabRow(
-                        selectedTabIndex = selectedTabIndex,
-                        containerColor = Color.White,
-                        contentColor = BrandYellow,
-                        edgePadding = 8.dp,
-                        indicator = { tabPositions ->
-
-                            Box(
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .wrapContentSize(
-                                            Alignment.BottomStart
-                                        )
-                                        .offset(
-                                            x = tabPositions[selectedTabIndex].left
-                                        )
-                                        .width(
-                                            tabPositions[selectedTabIndex].width
-                                        )
-                                        .height(3.dp)
-                                        .background(BrandYellow)
-                                )
-                            }
-                        }
-                    ) {
-                        areas.forEachIndexed { index, areaName ->
-
-                            Tab(
-                                selected = selectedTabIndex == index,
-                                onClick = {
-                                    selectedTabIndex = index
-                                    searchQuery = ""
-                                },
-                                text = {
-                                    Text(
-                                        text = areaName,
-                                        fontWeight =
-                                            if (selectedTabIndex == index)
-                                                FontWeight.Bold
-                                            else
-                                                FontWeight.Normal,
-                                        color =
-                                            if (selectedTabIndex == index)
-                                                TextBlack
-                                            else
-                                                TextGray
-                                    )
-                                }
-                            )
-                        }
-                    }
+    val nestedScrollConnection = remember(collapseRangePx, activeListState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val delta = available.y
+                if (delta < 0f && headerOffsetPx > -collapseRangePx) {
+                    val prev = headerOffsetPx
+                    headerOffsetPx = (headerOffsetPx + delta).coerceIn(-collapseRangePx, 0f)
+                    return Offset(0f, headerOffsetPx - prev)
                 }
+                if (
+                    delta > 0f &&
+                    headerOffsetPx < 0f &&
+                    activeListState.firstVisibleItemIndex == 0 &&
+                    activeListState.firstVisibleItemScrollOffset == 0
+                ) {
+                    val prev = headerOffsetPx
+                    headerOffsetPx = (headerOffsetPx + delta).coerceIn(-collapseRangePx, 0f)
+                    return Offset(0f, headerOffsetPx - prev)
+                }
+                return Offset.Zero
             }
-        },
+        }
+    }
 
+    Scaffold(
         bottomBar = {
             NavigationBar(
                 containerColor = Color.White
             ) {
-
                 NavigationBarItem(
                     selected = currentScreen == AppScreen.ANTREAN,
                     onClick = {
                         currentScreen = AppScreen.ANTREAN
+                        headerOffsetPx = 0f
                     },
                     icon = {
                         Icon(
@@ -824,6 +985,7 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
                     selected = currentScreen == AppScreen.RIWAYAT,
                     onClick = {
                         currentScreen = AppScreen.RIWAYAT
+                        headerOffsetPx = 0f
                     },
                     icon = {
                         Icon(
@@ -849,708 +1011,792 @@ fun AgentDashboardScreen(onLogout: () -> Unit) {
         }
     ) { paddingValues ->
 
-        when (currentScreen) {
-            AppScreen.ANTREAN -> {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BgLight)
+                .padding(bottom = paddingValues.calculateBottomPadding())
+        ) {
+            if (currentScreen == AppScreen.ANALISIS) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .statusBarsPadding()
+                    )
 
-                    item {
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            elevation = CardDefaults.cardElevation(
-                                defaultElevation = 2.dp
-                            ),
-                            colors = CardDefaults.cardColors(
-                                containerColor = Color.White
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-
-                                Text(
-                                    "Ringkasan Area: $selectedArea",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextBlack
-                                )
-
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    DashboardMetric(
-                                        "Total",
-                                        "$areaTotalOrders",
-                                        TextBlack
-                                    )
-
-                                    DashboardMetric(
-                                        "Antrean",
-                                        "$areaPendingCount",
-                                        Color(0xFFD32F2F)
-                                    )
-
-                                    DashboardMetric(
-                                        "Diantarkan",
-                                        "$areaDispatchedCount",
-                                        Color(0xFF388E3C)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = SoftYellow
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-
-                                Text(
-                                    "Batas Waktu Shift: ${shiftCapacity.toInt()} Menit",
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextBlack
-                                )
-
-                                Slider(
-                                    value = shiftCapacity,
-                                    onValueChange = {
-                                        shiftCapacity = it
-                                    },
-                                    valueRange = 120f..1440f,
-                                    steps = 10,
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = BrandYellow,
-                                        activeTrackColor = BrandYellow,
-                                        inactiveTrackColor = Color.White
-                                    )
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = {
-                                searchQuery = it
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = {
-                                Text("Cari Order ID di Area Ini...")
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Search,
-                                    contentDescription = "Search Icon",
-                                    tint = TextGray
-                                )
-                            },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = BrandYellow,
-                                focusedLabelColor = TextBlack,
-                                cursorColor = TextBlack
-                            )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(72.dp)
+                            .background(Color.White)
+                    ) {
+                        Text(
+                            text = "Analisis Kompleksitas",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = TextBlack,
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 16.dp, end = 108.dp)
                         )
                     }
 
-                    if (
-                        displayedOrders.isEmpty() &&
-                        areaPendingCount > 0 &&
-                        searchQuery.isNotBlank()
-                    ) {
-                        item {
-                            Text(
-                                "Order ID '$searchQuery' tidak ditemukan di antrean.",
-                                color = Color(0xFFD32F2F),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    } else if (
-                        displayedOrders.isEmpty() &&
-                        areaTotalOrders > 0
-                    ) {
-                        item {
-                            Text(
-                                "Semua paket di area $selectedArea telah ditugaskan!",
-                                color = TextBlack,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
+                    HorizontalDivider(color = Color(0xFFE2E8F0))
 
-                    items(
-                        displayedOrders,
-                        key = { it.orderId }
-                    ) { order ->
-
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            elevation = CardDefaults.cardElevation(
-                                defaultElevation = 2.dp
-                            ),
-                            colors = CardDefaults.cardColors(
-                                containerColor = Color.White
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-
-                                    Column(
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(
-                                            text = "Order #${order.orderId}",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = TextBlack
-                                        )
-
-                                        Text(
-                                            text = "${order.category} • ${order.deliveryDuration} mnt",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-
-                                        Text(
-                                            text = "Lalu Lintas: ${order.traffic}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-                                    }
-
-                                    Box(
-                                        modifier = Modifier
-                                            .background(
-                                                BrandYellow,
-                                                RoundedCornerShape(12.dp)
-                                            )
-                                            .padding(
-                                                horizontal = 12.dp,
-                                                vertical = 6.dp
-                                            )
-                                    ) {
-                                        Text(
-                                            "Prioritas: ${order.priorityScore}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextBlack
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 16.dp),
-                                    color = BgLight
-                                )
-
-                                Row(
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.ShoppingCart,
-                                        contentDescription = "Toko",
-                                        tint = BrandYellow,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .padding(top = 2.dp)
-                                    )
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    Column {
-                                        Text(
-                                            "Lokasi Penjual",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextBlack
-                                        )
-
-                                        Text(
-                                            String.format(
-                                                Locale.US,
-                                                "%.5f, %.5f",
-                                                order.storeLat,
-                                                order.storeLon
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                Row(
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.Place,
-                                        contentDescription = "Pembeli",
-                                        tint = TextBlack,
-                                        modifier = Modifier
-                                            .size(20.dp)
-                                            .padding(top = 2.dp)
-                                    )
-
-                                    Spacer(modifier = Modifier.width(8.dp))
-
-                                    Column {
-                                        Text(
-                                            "Lokasi Pembeli",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = TextBlack
-                                        )
-
-                                        Text(
-                                            String.format(
-                                                Locale.US,
-                                                "%.5f, %.5f",
-                                                order.dropLat,
-                                                order.dropLon
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-                                    }
-                                }
-
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(vertical = 16.dp),
-                                    color = BgLight
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = "Cuaca: ${order.weather}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-
-                                        Text(
-                                            text = "Order: ${order.orderTime}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-                                    }
-
-                                    Column(
-                                        horizontalAlignment = Alignment.End
-                                    ) {
-                                        Text(
-                                            text = "Kendaraan: ${order.vehicleRequired}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-
-                                        Text(
-                                            text = "Pickup: ${order.pickupTime}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = TextGray
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(20.dp))
-
-                                Button(
-                                    onClick = {
-                                        if (order.orderId !in dispatchedOrders) {
-                                            dispatchedOrders =
-                                                dispatchedOrders + order.orderId
-                                        }
-
-                                        searchQuery = ""
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(52.dp),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = BrandYellow
-                                    )
-                                ) {
-                                    Text(
-                                        "Tugaskan ke Kurir",
-                                        color = TextBlack,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        Spacer(modifier = Modifier.height(24.dp))
-                    }
+                    AnalisisKompleksitasScreen(
+                        datasetPaket = allOrders,
+                        kapasitasDefault = shiftCapacity.toInt(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                    )
                 }
-            }
-
-            AppScreen.ANALISIS -> {
-                AnalisisKompleksitasScreen(
-                    datasetPaket = allOrders,
-                    kapasitasDefault = shiftCapacity.toInt(),
-                    modifier = Modifier.padding(paddingValues)
-                )
-            }
-
-            AppScreen.RIWAYAT -> {
-                LazyColumn(
+            } else {
+                Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                        .nestedScroll(nestedScrollConnection)
                 ) {
-                    item {
-                        Spacer(modifier = Modifier.height(8.dp))
-                    }
-
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            elevation = CardDefaults.cardElevation(
-                                defaultElevation = 2.dp
-                            ),
-                            colors = CardDefaults.cardColors(
-                                containerColor = Color.White
-                            )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(20.dp)
-                            ) {
-                                Text(
-                                    "Riwayat Penugasan: $selectedArea",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextBlack
-                                )
-
-                                Spacer(modifier = Modifier.height(16.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceAround
-                                ) {
-                                    DashboardMetric(
-                                        "Paket Ditugaskan",
-                                        "${dispatchedAreaOrders.size}",
-                                        Color(0xFF388E3C)
-                                    )
-
-                                    DashboardMetric(
-                                        "Total Estimasi",
-                                        "${dispatchedAreaOrders.sumOf { it.deliveryDuration }} mnt",
-                                        TextBlack
-                                    )
-                                }
-                            }
+                    HeaderOperasionalGudang(
+                        areas = areas,
+                        selectedTabIndex = selectedTabIndex,
+                        collapseFraction = collapseFraction,
+                        onTabSelected = { index ->
+                            selectedTabIndex = index
+                            searchQuery = ""
+                            headerOffsetPx = 0f
                         }
-                    }
+                    )
 
-                    if (dispatchedAreaOrders.isEmpty()) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = SoftYellow
-                                )
-                            ) {
-                                val annotatedString = buildAnnotatedString {
-                                    append(
-                                        "BELUM ADA PAKET YANG DITUGASKAN KE KURIR DI AREA INI. SILAKAN KEMBALI KE TAB "
-                                    )
-
-                                    pushStringAnnotation(
-                                        tag = "nav_penugasan",
-                                        annotation = "nav_penugasan"
-                                    )
-
-                                    withStyle(
-                                        style = SpanStyle(
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = TextBlack
-                                        )
-                                    ) {
-                                        append("PENUGASAN")
-                                    }
-
-                                    pop()
-
-                                    append(
-                                        " UNTUK MENUGASKAN PAKET KE KURIR."
-                                    )
-                                }
-
-                                ClickableText(
-                                    text = annotatedString,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        color = TextBlack,
-                                        fontWeight = FontWeight.Medium
-                                    ),
-                                    modifier = Modifier.padding(20.dp),
-                                    onClick = { offset ->
-                                        annotatedString
-                                            .getStringAnnotations(
-                                                tag = "nav_penugasan",
-                                                start = offset,
-                                                end = offset
-                                            )
-                                            .firstOrNull()
-                                            ?.let {
-                                                currentScreen = AppScreen.ANTREAN
-                                            }
-                                    }
-                                )
-                            }
-                        }
-                    } else {
-                        items(
-                            dispatchedAreaOrders,
-                            key = { it.orderId }
-                        ) { order ->
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
-                                elevation = CardDefaults.cardElevation(
-                                    defaultElevation = 2.dp
+                    when (currentScreen) {
+                        AppScreen.ANTREAN -> {
+                            LazyColumn(
+                                state = antreanListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 10.dp,
+                                    bottom = 20.dp
                                 ),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color.White
-                                )
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(20.dp)
-                                ) {
-                                    Row(
+                                item {
+                                    Card(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        shape = RoundedCornerShape(14.dp),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                        colors = CardDefaults.cardColors(containerColor = Color.White)
                                     ) {
                                         Column(
-                                            modifier = Modifier.weight(1f)
+                                            modifier = Modifier.padding(
+                                                horizontal = 14.dp,
+                                                vertical = 10.dp
+                                            )
                                         ) {
                                             Text(
-                                                text = "Order #${order.orderId}",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = TextBlack
-                                            )
-
-                                            Text(
-                                                text = "${order.category} • ${order.deliveryDuration} mnt • Prioritas ${order.priorityScore}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
-
-                                            Text(
-                                                text = "Lalu Lintas: ${order.traffic}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
-                                        }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .background(
-                                                    Color(0xFFE8F5E9),
-                                                    RoundedCornerShape(12.dp)
-                                                )
-                                                .padding(
-                                                    horizontal = 12.dp,
-                                                    vertical = 6.dp
-                                                )
-                                        ) {
-                                            Text(
-                                                "Ditugaskan",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF388E3C)
-                                            )
-                                        }
-                                    }
-
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 16.dp),
-                                        color = BgLight
-                                    )
-
-                                    Row(
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.ShoppingCart,
-                                            contentDescription = "Toko",
-                                            tint = BrandYellow,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .padding(top = 2.dp)
-                                        )
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        Column {
-                                            Text(
-                                                "Lokasi Penjual",
-                                                style = MaterialTheme.typography.bodySmall,
+                                                "Ringkasan Area: $selectedArea",
+                                                fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = TextBlack
                                             )
 
-                                            Text(
-                                                String.format(
-                                                    Locale.US,
-                                                    "%.5f, %.5f",
-                                                    order.storeLat,
-                                                    order.storeLon
-                                                ),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
+                                            Spacer(modifier = Modifier.height(8.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                DashboardMetric("Total", "$areaTotalOrders", TextBlack)
+                                                DashboardMetric("Antrean", "$areaPendingCount", Color(0xFFD32F2F))
+                                                DashboardMetric("Diantarkan", "$areaDispatchedCount", Color(0xFF388E3C))
+                                            }
                                         }
                                     }
+                                }
 
-                                    Spacer(modifier = Modifier.height(16.dp))
-
-                                    Row(
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Icon(
-                                            Icons.Rounded.Place,
-                                            contentDescription = "Pembeli",
-                                            tint = TextBlack,
-                                            modifier = Modifier
-                                                .size(20.dp)
-                                                .padding(top = 2.dp)
-                                        )
-
-                                        Spacer(modifier = Modifier.width(8.dp))
-
-                                        Column {
-                                            Text(
-                                                "Lokasi Pembeli",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = TextBlack
-                                            )
-
-                                            Text(
-                                                String.format(
-                                                    Locale.US,
-                                                    "%.5f, %.5f",
-                                                    order.dropLat,
-                                                    order.dropLon
-                                                ),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
-                                        }
-                                    }
-
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(vertical = 16.dp),
-                                        color = BgLight
-                                    )
-
-                                    Row(
+                                item {
+                                    Card(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(containerColor = SoftYellow)
                                     ) {
-                                        Column {
-                                            Text(
-                                                text = "Cuaca: ${order.weather}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
-
-                                            Text(
-                                                text = "Order: ${order.orderTime}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
-                                            )
-                                        }
-
                                         Column(
-                                            horizontalAlignment = Alignment.End
-                                        ) {
-                                            Text(
-                                                text = "Kendaraan: ${order.vehicleRequired}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
+                                            modifier = Modifier.padding(
+                                                horizontal = 14.dp,
+                                                vertical = 8.dp
                                             )
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "Batas Waktu Shift",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = TextBlack
+                                                )
+                                                Text(
+                                                    "${shiftCapacity.toInt()} Menit",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = TextBlack
+                                                )
+                                            }
 
-                                            Text(
-                                                text = "Pickup: ${order.pickupTime}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = TextGray
+                                            Spacer(modifier = Modifier.height(2.dp))
+
+                                            Slider(
+                                                value = shiftCapacity,
+                                                onValueChange = { shiftCapacity = it },
+                                                valueRange = 120f..1440f,
+                                                steps = 10,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(26.dp),
+                                                colors = SliderDefaults.colors(
+                                                    thumbColor = BrandYellow,
+                                                    activeTrackColor = BrandYellow,
+                                                    inactiveTrackColor = Color.White
+                                                )
                                             )
                                         }
                                     }
+                                }
 
-                                    Spacer(modifier = Modifier.height(16.dp))
+                                item {
+                                    var isSearchFocused by remember { mutableStateOf(false) }
 
-                                    OutlinedButton(
-                                        onClick = {
-                                            dispatchedOrders =
-                                                dispatchedOrders - order.orderId
-                                        },
+                                    BasicTextField(
+                                        value = searchQuery,
+                                        onValueChange = { searchQuery = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(
+                                            color = TextBlack,
+                                            fontSize = 13.sp
+                                        ),
+                                        cursorBrush = SolidColor(TextBlack),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(44.dp),
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) {
+                                            .onFocusChanged { isSearchFocused = it.isFocused },
+                                        decorationBox = { innerTextField ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(40.dp)
+                                                    .background(Color.White, RoundedCornerShape(12.dp))
+                                                    .border(
+                                                        width = if (isSearchFocused) 1.5.dp else 1.dp,
+                                                        color = if (isSearchFocused) BrandYellow else Color(0xFFCBD5E1),
+                                                        shape = RoundedCornerShape(12.dp)
+                                                    )
+                                                    .padding(horizontal = 12.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Search,
+                                                    contentDescription = "Search Icon",
+                                                    tint = TextGray,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                Box(
+                                                    modifier = Modifier.weight(1f),
+                                                    contentAlignment = Alignment.CenterStart
+                                                ) {
+                                                    if (searchQuery.isEmpty()) {
+                                                        Text(
+                                                            text = "Cari Order ID di Area Ini...",
+                                                            fontSize = 12.sp,
+                                                            color = TextGray,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    innerTextField()
+                                                }
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (
+                                    displayedOrders.isEmpty() &&
+                                    areaPendingCount > 0 &&
+                                    searchQuery.isNotBlank()
+                                ) {
+                                    item {
                                         Text(
-                                            "Batalkan Penugasan",
+                                            "Order ID '$searchQuery' tidak ditemukan di antrean.",
                                             color = Color(0xFFD32F2F),
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+                                } else if (
+                                    displayedOrders.isEmpty() &&
+                                    areaTotalOrders > 0
+                                ) {
+                                    item {
+                                        Text(
+                                            "Semua paket di area $selectedArea telah ditugaskan!",
+                                            color = TextBlack,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+
+                                items(
+                                    displayedOrders,
+                                    key = { it.orderId }
+                                ) { order ->
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(20.dp),
+                                        elevation = CardDefaults.cardElevation(
+                                            defaultElevation = 2.dp
+                                        ),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = Color.White
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(20.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Text(
+                                                        text = "Order #${order.orderId}",
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = TextBlack
+                                                    )
+
+                                                    Text(
+                                                        text = "${order.category} • ${order.deliveryDuration} mnt",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+
+                                                    Text(
+                                                        text = "Lalu Lintas: ${order.traffic}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+                                                }
+
+                                                Box(
+                                                    modifier = Modifier
+                                                        .background(
+                                                            BrandYellow,
+                                                            RoundedCornerShape(12.dp)
+                                                        )
+                                                        .padding(
+                                                            horizontal = 12.dp,
+                                                            vertical = 6.dp
+                                                        )
+                                                ) {
+                                                    Text(
+                                                        "Prioritas: ${order.priorityScore}",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = TextBlack
+                                                    )
+                                                }
+                                            }
+
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 16.dp),
+                                                color = BgLight
+                                            )
+
+                                            Row(
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.ShoppingCart,
+                                                    contentDescription = "Toko",
+                                                    tint = BrandYellow,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .padding(top = 2.dp)
+                                                )
+
+                                                Spacer(modifier = Modifier.width(8.dp))
+
+                                                Column {
+                                                    Text(
+                                                        "Lokasi Penjual",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = TextBlack
+                                                    )
+
+                                                    Text(
+                                                        String.format(
+                                                            Locale.US,
+                                                            "%.5f, %.5f",
+                                                            order.storeLat,
+                                                            order.storeLon
+                                                        ),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(16.dp))
+
+                                            Row(
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Icon(
+                                                    Icons.Rounded.Place,
+                                                    contentDescription = "Pembeli",
+                                                    tint = TextBlack,
+                                                    modifier = Modifier
+                                                        .size(20.dp)
+                                                        .padding(top = 2.dp)
+                                                )
+
+                                                Spacer(modifier = Modifier.width(8.dp))
+
+                                                Column {
+                                                    Text(
+                                                        "Lokasi Pembeli",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = TextBlack
+                                                    )
+
+                                                    Text(
+                                                        String.format(
+                                                            Locale.US,
+                                                            "%.5f, %.5f",
+                                                            order.dropLat,
+                                                            order.dropLon
+                                                        ),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+                                                }
+                                            }
+
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(vertical = 16.dp),
+                                                color = BgLight
+                                            )
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        text = "Cuaca: ${order.weather}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+
+                                                    Text(
+                                                        text = "Order: ${order.orderTime}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+                                                }
+
+                                                Column(
+                                                    horizontalAlignment = Alignment.End
+                                                ) {
+                                                    Text(
+                                                        text = "Kendaraan: ${order.vehicleRequired}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+
+                                                    Text(
+                                                        text = "Pickup: ${order.pickupTime}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = TextGray
+                                                    )
+                                                }
+                                            }
+
+                                            Spacer(modifier = Modifier.height(20.dp))
+
+                                            Button(
+                                                onClick = {
+                                                    if (order.orderId !in dispatchedOrders) {
+                                                        dispatchedOrders =
+                                                            dispatchedOrders + order.orderId
+                                                    }
+
+                                                    searchQuery = ""
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(52.dp),
+                                                shape = RoundedCornerShape(16.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = BrandYellow
+                                                )
+                                            ) {
+                                                Text(
+                                                    "Tugaskan ke Kurir",
+                                                    color = TextBlack,
+                                                    fontWeight = FontWeight.Bold,
+                                                    style = MaterialTheme.typography.titleMedium
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    item {
-                        Spacer(modifier = Modifier.height(24.dp))
+                        AppScreen.RIWAYAT -> {
+                            LazyColumn(
+                                state = riwayatListState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f),
+                                contentPadding = PaddingValues(
+                                    start = 16.dp,
+                                    end = 16.dp,
+                                    top = 10.dp,
+                                    bottom = 20.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                item {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(14.dp),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+                                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(
+                                                horizontal = 14.dp,
+                                                vertical = 10.dp
+                                            )
+                                        ) {
+                                            Text(
+                                                "Riwayat Penugasan: $selectedArea",
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = TextBlack
+                                            )
+
+                                            Spacer(modifier = Modifier.height(8.dp))
+
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceAround
+                                            ) {
+                                                DashboardMetric(
+                                                    "Paket Ditugaskan",
+                                                    "${dispatchedAreaOrders.size}",
+                                                    Color(0xFF388E3C)
+                                                )
+                                                DashboardMetric(
+                                                    "Total Estimasi",
+                                                    "${dispatchedAreaOrders.sumOf { it.deliveryDuration }} mnt",
+                                                    TextBlack
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (dispatchedAreaOrders.isEmpty()) {
+                                    item {
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = SoftYellow
+                                            )
+                                        ) {
+                                            val annotatedString = buildAnnotatedString {
+                                                append(
+                                                    "BELUM ADA PAKET YANG DITUGASKAN KE KURIR DI AREA INI. SILAKAN KEMBALI KE TAB "
+                                                )
+
+                                                pushStringAnnotation(
+                                                    tag = "nav_penugasan",
+                                                    annotation = "nav_penugasan"
+                                                )
+
+                                                withStyle(
+                                                    style = SpanStyle(
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = TextBlack
+                                                    )
+                                                ) {
+                                                    append("PENUGASAN")
+                                                }
+
+                                                pop()
+
+                                                append(
+                                                    " UNTUK MENUGASKAN PAKET KE KURIR."
+                                                )
+                                            }
+
+                                            ClickableText(
+                                                text = annotatedString,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    color = TextBlack,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                modifier = Modifier.padding(20.dp),
+                                                onClick = { offset ->
+                                                    annotatedString
+                                                        .getStringAnnotations(
+                                                            tag = "nav_penugasan",
+                                                            start = offset,
+                                                            end = offset
+                                                        )
+                                                        .firstOrNull()
+                                                        ?.let {
+                                                            currentScreen = AppScreen.ANTREAN
+                                                            headerOffsetPx = 0f
+                                                        }
+                                                }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    items(
+                                        dispatchedAreaOrders,
+                                        key = { it.orderId }
+                                    ) { order ->
+                                        Card(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = RoundedCornerShape(20.dp),
+                                            elevation = CardDefaults.cardElevation(
+                                                defaultElevation = 2.dp
+                                            ),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = Color.White
+                                            )
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(20.dp)
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Text(
+                                                            text = "Order #${order.orderId}",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = TextBlack
+                                                        )
+
+                                                        Text(
+                                                            text = "${order.category} • ${order.deliveryDuration} mnt • Prioritas ${order.priorityScore}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+
+                                                        Text(
+                                                            text = "Lalu Lintas: ${order.traffic}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+                                                    }
+
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .background(
+                                                                Color(0xFFE8F5E9),
+                                                                RoundedCornerShape(12.dp)
+                                                            )
+                                                            .padding(
+                                                                horizontal = 12.dp,
+                                                                vertical = 6.dp
+                                                            )
+                                                    ) {
+                                                        Text(
+                                                            "Ditugaskan",
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF388E3C)
+                                                        )
+                                                    }
+                                                }
+
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(vertical = 16.dp),
+                                                    color = BgLight
+                                                )
+
+                                                Row(
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.ShoppingCart,
+                                                        contentDescription = "Toko",
+                                                        tint = BrandYellow,
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .padding(top = 2.dp)
+                                                    )
+
+                                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                                    Column {
+                                                        Text(
+                                                            "Lokasi Penjual",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = TextBlack
+                                                        )
+
+                                                        Text(
+                                                            String.format(
+                                                                Locale.US,
+                                                                "%.5f, %.5f",
+                                                                order.storeLat,
+                                                                order.storeLon
+                                                            ),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.height(16.dp))
+
+                                                Row(
+                                                    verticalAlignment = Alignment.Top
+                                                ) {
+                                                    Icon(
+                                                        Icons.Rounded.Place,
+                                                        contentDescription = "Pembeli",
+                                                        tint = TextBlack,
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .padding(top = 2.dp)
+                                                    )
+
+                                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                                    Column {
+                                                        Text(
+                                                            "Lokasi Pembeli",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = TextBlack
+                                                        )
+
+                                                        Text(
+                                                            String.format(
+                                                                Locale.US,
+                                                                "%.5f, %.5f",
+                                                                order.dropLat,
+                                                                order.dropLon
+                                                            ),
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+                                                    }
+                                                }
+
+                                                HorizontalDivider(
+                                                    modifier = Modifier.padding(vertical = 16.dp),
+                                                    color = BgLight
+                                                )
+
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Column {
+                                                        Text(
+                                                            text = "Cuaca: ${order.weather}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+
+                                                        Text(
+                                                            text = "Order: ${order.orderTime}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+                                                    }
+
+                                                    Column(
+                                                        horizontalAlignment = Alignment.End
+                                                    ) {
+                                                        Text(
+                                                            text = "Kendaraan: ${order.vehicleRequired}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+
+                                                        Text(
+                                                            text = "Pickup: ${order.pickupTime}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = TextGray
+                                                        )
+                                                    }
+                                                }
+
+                                                Spacer(modifier = Modifier.height(16.dp))
+
+                                                OutlinedButton(
+                                                    onClick = {
+                                                        dispatchedOrders =
+                                                            dispatchedOrders - order.orderId
+                                                    },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(44.dp),
+                                                    shape = RoundedCornerShape(14.dp)
+                                                ) {
+                                                    Text(
+                                                        "Batalkan Penugasan",
+                                                        color = Color(0xFFD32F2F),
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        AppScreen.ANALISIS -> Unit
                     }
                 }
             }
+
+            TombolKeluar(
+                onClick = onLogout,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 12.dp, end = 12.dp)
+            )
         }
     }
 }
@@ -2300,20 +2546,16 @@ fun DashboardMetric(
     value: String,
     color: Color
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Text(
             text = label,
-            style = MaterialTheme.typography.bodySmall,
+            fontSize = 10.sp,
             color = TextGray
         )
-
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Black,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.ExtraBold,
             color = color
         )
     }
